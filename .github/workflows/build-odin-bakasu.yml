@@ -1,0 +1,190 @@
+name: Build Odin 5.4.302 BakaSU + SUSFS (crDroid 13 / A17)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    paths:
+      - ".github/workflows/build-odin-bakasu.yml"
+      - "patches/**"
+      - "anykernel/**"
+      - "scripts/**"
+
+env:
+  KERNEL_REPO: https://github.com/Inkypen79/kernel_xiaomi_odin.git
+  KERNEL_BRANCH: lineage-24.0
+  BAKASU_REPO: https://github.com/Baka-SU/BakaSU.git
+  BAKASU_REF: v4.2.0-rc3
+  BAKASU_APK_URL: https://github.com/Baka-SU/BakaSU/releases/download/v4.2.0-rc3/ReSukiSU_v4.2.0-rc3_35171-arm64-v8a-release.apk
+  CLANG_ARCHIVE_URL: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/mirror-goog-llvm-r574158-release/clang-r574158.tar.gz
+  DEFCONFIG: odin_defconfig
+  OUT_ZIP_NAME: Odin-5.4.302-BakaSU-SUSFS-crDroid13.zip
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout builder repo
+        uses: actions/checkout@v4
+
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android || true
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential cpio curl flex git kmod \
+            libelf-dev libncurses-dev libssl-dev lz4 python3 \
+            rsync unzip xz-utils zip zlib1g-dev zstd \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Download exact Android Clang r574158 (LLVM 21.0.0)
+        run: |
+          mkdir -p "$RUNNER_TEMP/clang"
+          curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/clang.tar.gz" "$CLANG_ARCHIVE_URL"
+          tar -xzf "$RUNNER_TEMP/clang.tar.gz" -C "$RUNNER_TEMP/clang"
+          rm -f "$RUNNER_TEMP/clang.tar.gz"
+          test -x "$RUNNER_TEMP/clang/bin/clang"
+          "$RUNNER_TEMP/clang/bin/clang" --version | head -n 2
+
+      - name: Clone Xiaomi Mi MIX 4 (odin) lineage-24.0 kernel source
+        run: |
+          git clone --depth=1 --branch "$KERNEL_BRANCH" "$KERNEL_REPO" "$RUNNER_TEMP/kernel"
+          cd "$RUNNER_TEMP/kernel"
+          git log -1 --oneline
+
+      - name: Apply verified path_umount + SUSFS v2.1.0 + inline hook patches
+        run: |
+          cd "$RUNNER_TEMP/kernel"
+          for p in "$GITHUB_WORKSPACE"/patches/*.patch; do
+            echo "[+] Applying $(basename "$p")"
+            git apply --check "$p"
+            git apply "$p"
+          done
+
+      - name: Integrate BakaSU v4.2.0-rc3
+        run: |
+          cd "$RUNNER_TEMP/kernel"
+          # Full clone is required because KernelSU/kernel/Kbuild runs git rev-list --count HEAD
+          git clone "$BAKASU_REPO" KernelSU
+          git -C KernelSU checkout "$BAKASU_REF"
+          ln -sf ../KernelSU/kernel drivers/kernelsu
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || \
+            sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          grep -q 'kernelsu/' drivers/Makefile || \
+            printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+
+      - name: Verify hooks before compiling
+        run: |
+          chmod +x "$GITHUB_WORKSPACE/scripts/verify_hooks.sh"
+          "$GITHUB_WORKSPACE/scripts/verify_hooks.sh" "$RUNNER_TEMP/kernel"
+
+      - name: Configure kernel (odin_defconfig + BakaSU + SUSFS)
+        run: |
+          export PATH="$RUNNER_TEMP/clang/bin:$PATH"
+          cd "$RUNNER_TEMP/kernel"
+          MAKE_ARGS=(
+            O=out
+            ARCH=arm64
+            LLVM=1
+            LLVM_IAS=1
+            CC=clang
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+          )
+          make "${MAKE_ARGS[@]}" "$DEFCONFIG"
+          # Keep LOCALVERSION="-inkypen-v2" so /vendor/lib/modules (Wi-Fi/UWB) vermagic matches crDroid 13
+          scripts/config --file out/.config \
+            --enable KSU \
+            --disable KSU_DEBUG \
+            --disable KSU_TOOLKIT_SUPPORT \
+            --enable KSU_MULTI_MANAGER_SUPPORT \
+            --disable KSU_TRACEPOINT_HOOK \
+            --disable KSU_MANUAL_HOOK \
+            --enable KSU_SUSFS \
+            --enable KSU_SUSFS_SUS_PATH \
+            --enable KSU_SUSFS_SUS_MOUNT \
+            --enable KSU_SUSFS_SUS_KSTAT \
+            --enable KSU_SUSFS_SPOOF_UNAME \
+            --enable KSU_SUSFS_ENABLE_LOG \
+            --enable KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+            --enable KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+            --enable KSU_SUSFS_OPEN_REDIRECT \
+            --enable KSU_SUSFS_SUS_MAP \
+            --set-str LOCALVERSION "-inkypen-v2"
+          make "${MAKE_ARGS[@]}" olddefconfig
+
+          echo "=== Final KSU/SUSFS config ==="
+          grep -E "^(CONFIG_KSU|CONFIG_LOCALVERSION|CONFIG_BUILD_ARM64_UNCOMPRESSED)" out/.config
+          grep -q "^CONFIG_KSU=y" out/.config
+          grep -q "^CONFIG_KSU_SUSFS=y" out/.config
+          grep -q "^CONFIG_KSU_SUSFS_SUS_PATH=y" out/.config
+          grep -q "^CONFIG_KSU_SUSFS_SUS_MOUNT=y" out/.config
+          grep -q "^CONFIG_KSU_SUSFS_SUS_KSTAT=y" out/.config
+          grep -q "^CONFIG_KSU_SUSFS_SPOOF_UNAME=y" out/.config
+          grep -q "^CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y" out/.config
+          grep -q "^CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y" out/.config
+          grep -q "^CONFIG_KSU_SUSFS_OPEN_REDIRECT=y" out/.config
+          grep -q "^CONFIG_KSU_SUSFS_SUS_MAP=y" out/.config
+          grep -q '^CONFIG_LOCALVERSION="-inkypen-v2"' out/.config
+
+      - name: Compile kernel Image
+        run: |
+          export PATH="$RUNNER_TEMP/clang/bin:$PATH"
+          export KBUILD_BUILD_USER=build-user
+          export KBUILD_BUILD_HOST=build-host
+          cd "$RUNNER_TEMP/kernel"
+          make -j"$(nproc)" \
+            O=out \
+            ARCH=arm64 \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            CC=clang \
+            LD=ld.lld \
+            AR=llvm-ar \
+            NM=llvm-nm \
+            OBJCOPY=llvm-objcopy \
+            OBJDUMP=llvm-objdump \
+            STRIP=llvm-strip \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_COMPAT=arm-linux-gnueabi- \
+            Image
+          test -f out/arch/arm64/boot/Image
+          ls -lh out/arch/arm64/boot/Image
+
+      - name: Package flashable AnyKernel3 zip (for OrangeFox R12)
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git "$RUNNER_TEMP/ak3"
+          cp "$GITHUB_WORKSPACE/anykernel/anykernel.sh" "$RUNNER_TEMP/ak3/anykernel.sh"
+          chmod +x "$RUNNER_TEMP/ak3/anykernel.sh"
+          cp "$RUNNER_TEMP/kernel/out/arch/arm64/boot/Image" "$RUNNER_TEMP/ak3/Image"
+          mkdir -p "$RUNNER_TEMP/dist"
+          cd "$RUNNER_TEMP/ak3"
+          rm -rf .git .github README.md LICENSE
+          zip -r9 "$RUNNER_TEMP/dist/$OUT_ZIP_NAME" .
+          ls -lh "$RUNNER_TEMP/dist/$OUT_ZIP_NAME"
+
+      - name: Download matching Manager APK
+        run: |
+          curl -fL --retry 3 --retry-delay 5 \
+            -o "$RUNNER_TEMP/dist/BakaSU-ReSukiSU-v4.2.0-rc3-arm64-v8a.apk" \
+            "$BAKASU_APK_URL" || true
+          ls -lh "$RUNNER_TEMP/dist/"
+
+      - name: Upload flashable zip and Manager APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Odin-5.4.302-BakaSU-SUSFS-crDroid13
+          path: ${{ runner.temp }}/dist/*
+          retention-days: 30

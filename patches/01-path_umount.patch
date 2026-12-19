@@ -1,0 +1,64 @@
+From 362024329ee63f9c418c7a3740cbf55b0fd8de57 Mon Sep 17 00:00:00 2001
+From: Nicholas Magill <nmagill1979@gmail.com>
+Date: Thu, 26 Feb 2026 16:43:41 +0000
+Subject: [PATCH] fs: namespace: Implement path_umount
+
+---
+ fs/internal.h  |  2 ++
+ fs/namespace.c | 30 ++++++++++++++++++++++++++++++
+ 2 files changed, 32 insertions(+)
+
+diff --git a/fs/internal.h b/fs/internal.h
+index 377f984e9226..d4dd1037879d 100644
+--- a/fs/internal.h
++++ b/fs/internal.h
+@@ -90,6 +90,8 @@ extern int __mnt_want_write_file(struct file *);
+ extern void __mnt_drop_write_file(struct file *);
+ 
+ extern void dissolve_on_fput(struct vfsmount *);
++
++int path_umount(struct path *path, int flags);
+ /*
+  * fs_struct.c
+  */
+diff --git a/fs/namespace.c b/fs/namespace.c
+index 176bccdf6f30..e17b30749b75 100644
+--- a/fs/namespace.c
++++ b/fs/namespace.c
+@@ -1756,6 +1756,36 @@ SYSCALL_DEFINE1(oldumount, char __user *, name)
+ 
+ #endif
+ 
++static int can_umount(const struct path *path, int flags)
++ {
++	 struct mount *mnt = real_mount(path->mnt);
++	 if (flags & ~(MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW))
++		 return -EINVAL;
++	 if (!may_mount())
++		 return -EPERM;
++	 if (path->dentry != path->mnt->mnt_root)
++		 return -EINVAL;
++	 if (!check_mnt(mnt))
++		 return -EINVAL;
++	 if (mnt->mnt.mnt_flags & MNT_LOCKED)
++		 return -EINVAL;
++	 if (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))
++		 return -EPERM;
++	 return 0;
++ }
++
++int path_umount(struct path *path, int flags)
++ {
++	 struct mount *mnt = real_mount(path->mnt);
++	 int ret;
++	 ret = can_umount(path, flags);
++	 if (!ret)
++		 ret = do_umount(mnt, flags);
++	 dput(path->dentry);
++	 mntput_no_expire(mnt);
++	 return ret;
++ }
++
+ static bool is_mnt_ns_file(struct dentry *dentry)
+ {
+ 	/* Is this a proxy for a mount namespace? */

@@ -1,0 +1,118 @@
+From bf6bab2b26614a8a3c9d1c9c9e5aad9f501445c6 Mon Sep 17 00:00:00 2001
+From: Nicholas Magill <nmagill1979@gmail.com>
+Date: Mon, 15 Jun 2026 19:26:36 +0100
+Subject: [PATCH] drivers: Add additional ReSukiSU hooks
+
+---
+ drivers/input/input.c | 11 +++++++++++
+ fs/read_write.c       |  9 +++++++++
+ fs/stat.c             |  6 +++---
+ kernel/sys.c          |  8 ++++++++
+ 4 files changed, 31 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/input/input.c b/drivers/input/input.c
+index 45fdb9bdf08d..4ad2e97b2356 100644
+--- a/drivers/input/input.c
++++ b/drivers/input/input.c
+@@ -375,11 +375,22 @@ static int input_get_disposition(struct input_dev *dev,
+ 	return disposition;
+ }
+ 
++#ifdef CONFIG_KSU_SUSFS
++extern struct static_key_true ksu_is_input_hook_enabled;
++extern __attribute__((cold)) int ksu_handle_input_handle_event(
++			unsigned int *type, unsigned int *code, int *value);
++#endif
++
+ static void input_handle_event(struct input_dev *dev,
+ 			       unsigned int type, unsigned int code, int value)
+ {
+ 	int disposition = input_get_disposition(dev, type, code, &value);
+ 
++#ifdef CONFIG_KSU_SUSFS
++	if (static_branch_unlikely(&ksu_is_input_hook_enabled))
++		ksu_handle_input_handle_event(&type, &code, &value);
++#endif
++
+ 	if (disposition != INPUT_IGNORE_EVENT && type != EV_SYN)
+ 		add_input_randomness(type, code, value);
+ 
+diff --git a/fs/read_write.c b/fs/read_write.c
+index 301c4a4ba1d0..765f73ce8ef4 100644
+--- a/fs/read_write.c
++++ b/fs/read_write.c
+@@ -592,8 +592,17 @@ ssize_t ksys_read(unsigned int fd, char __user *buf, size_t count)
+ 	return ret;
+ }
+ 
++#ifdef CONFIG_KSU_SUSFS
++extern struct static_key_true ksu_is_init_rc_hook_enabled;
++extern __attribute__((cold)) void ksu_handle_sys_read(unsigned int fd);
++#endif
++
+ SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
+ {
++#ifdef CONFIG_KSU_SUSFS
++	if (static_branch_unlikely(&ksu_is_init_rc_hook_enabled))
++		ksu_handle_sys_read(fd);
++#endif
+ 	return ksys_read(fd, buf, count);
+ }
+ 
+diff --git a/fs/stat.c b/fs/stat.c
+index 5eec0b852d5e..4ba5c797df0b 100644
+--- a/fs/stat.c
++++ b/fs/stat.c
+@@ -402,7 +402,7 @@ SYSCALL_DEFINE4(newfstatat, int, dfd, const char __user *, filename,
+ }
+ #endif
+ 
+-#if defined(CONFIG_KSU) && !defined(CONFIG_KSU_KPROBES_KSUD)
++#if 0 //defined(CONFIG_KSU) && !defined(CONFIG_KSU_KPROBES_KSUD)
+ extern void ksu_handle_newfstat_ret(unsigned int *fd, struct stat __user **statbuf_ptr);
+ #if defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64)
+ extern void ksu_handle_fstat64_ret(unsigned long *fd, struct stat64 __user **statbuf_ptr); // for 32-bit
+@@ -416,7 +416,7 @@ SYSCALL_DEFINE2(newfstat, unsigned int, fd, struct stat __user *, statbuf)
+ 
+ 	if (!error)
+ 		error = cp_new_stat(&stat, statbuf);
+-#if defined(CONFIG_KSU) && !defined(CONFIG_KSU_KPROBES_KSUD)
++#if 0 //defined(CONFIG_KSU) && !defined(CONFIG_KSU_KPROBES_KSUD)
+ 	ksu_handle_newfstat_ret(&fd, &statbuf);
+ #endif
+ 	return error;
+@@ -534,7 +534,7 @@ SYSCALL_DEFINE2(lstat64, const char __user *, filename,
+ 
+ 	if (!error)
+ 		error = cp_new_stat64(&stat, statbuf);
+-#if defined(CONFIG_KSU) && !defined(CONFIG_KSU_KPROBES_KSUD) // for 32-bit
++#if 0 //defined(CONFIG_KSU) && !defined(CONFIG_KSU_KPROBES_KSUD) // for 32-bit
+ 	ksu_handle_fstat64_ret(&fd, &statbuf);
+ #endif
+ 	return error;
+diff --git a/kernel/sys.c b/kernel/sys.c
+index 9c19c2b62244..3278f47d23b3 100644
+--- a/kernel/sys.c
++++ b/kernel/sys.c
+@@ -618,6 +618,10 @@ SYSCALL_DEFINE1(setuid, uid_t, uid)
+ }
+ 
+ 
++#ifdef CONFIG_KSU_SUSFS
++extern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);
++#endif
++
+ /*
+  * This function implements a generic ability to update ruid, euid,
+  * and suid.  This allows you to implement the 4.4 compatible seteuid().
+@@ -630,6 +634,10 @@ long __sys_setresuid(uid_t ruid, uid_t euid, uid_t suid)
+ 	int retval;
+ 	kuid_t kruid, keuid, ksuid;
+ 
++#ifdef CONFIG_KSU_SUSFS
++	(void)ksu_handle_setresuid(ruid, euid, suid);
++#endif
++
+ 	kruid = make_kuid(ns, ruid);
+ 	keuid = make_kuid(ns, euid);
+ 	ksuid = make_kuid(ns, suid);
