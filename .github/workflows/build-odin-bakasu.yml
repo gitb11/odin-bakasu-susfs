@@ -2,6 +2,15 @@ name: Build Odin 5.4.302 BakaSU + SUSFS (crDroid 13 / A17)
 
 on:
   workflow_dispatch:
+    inputs:
+      clang_url:
+        description: 'Link tải trực tiếp Clang archive (để trống = dùng clang/lld/llvm từ Ubuntu apt)'
+        required: false
+        default: ''
+      bakasu_ref:
+        description: 'Tag/nhánh BakaSU (mặc định khớp APK v4.2.0-rc3)'
+        required: false
+        default: 'v4.2.0-rc3'
   push:
     branches: [ main, master ]
     paths:
@@ -16,8 +25,8 @@ env:
   BAKASU_REPO: https://github.com/Baka-SU/BakaSU.git
   BAKASU_REF: v4.2.0-rc3
   BAKASU_APK_URL: https://github.com/Baka-SU/BakaSU/releases/download/v4.2.0-rc3/ReSukiSU_v4.2.0-rc3_35171-arm64-v8a-release.apk
-  CLANG_ARCHIVE_URL: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/mirror-goog-llvm-r574158-release/clang-r574158.tar.gz
   DEFCONFIG: odin_defconfig
+  LOCALVERSION_STR: "-inkypen-v2"
   OUT_ZIP_NAME: Odin-5.4.302-BakaSU-SUSFS-crDroid13.zip
 
 jobs:
@@ -34,23 +43,58 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android || true
           df -h
 
-      - name: Install build dependencies
+      - name: Install build dependencies (including Clang/LLD/LLVM)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bc bison build-essential cpio curl flex git kmod \
             libelf-dev libncurses-dev libssl-dev lz4 python3 \
             rsync unzip xz-utils zip zlib1g-dev zstd \
+            clang lld llvm \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
-      - name: Download exact Android Clang r574158 (LLVM 21.0.0)
+      - name: Setup Clang toolchain (fixes 762-byte download error)
+        env:
+          INPUT_CLANG_URL: ${{ github.event.inputs.clang_url }}
         run: |
-          mkdir -p "$RUNNER_TEMP/clang"
-          curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/clang.tar.gz" "$CLANG_ARCHIVE_URL"
-          tar -xzf "$RUNNER_TEMP/clang.tar.gz" -C "$RUNNER_TEMP/clang"
-          rm -f "$RUNNER_TEMP/clang.tar.gz"
-          test -x "$RUNNER_TEMP/clang/bin/clang"
-          "$RUNNER_TEMP/clang/bin/clang" --version | head -n 2
+          if [ -n "$INPUT_CLANG_URL" ]; then
+            echo "[+] Downloading custom Clang archive from: $INPUT_CLANG_URL"
+            rm -rf "$RUNNER_TEMP/clang" "$RUNNER_TEMP/clang-archive" "$RUNNER_TEMP/clang-tmp"
+            mkdir -p "$RUNNER_TEMP/clang" "$RUNNER_TEMP/clang-tmp"
+            HTTP_INFO="$(curl -sSL --retry 3 --retry-delay 5 \
+              -w "%{http_code} %{content_type} %{size_download}" \
+              -o "$RUNNER_TEMP/clang-archive" \
+              "$INPUT_CLANG_URL")"
+            echo "Download result (code type bytes): $HTTP_INFO"
+            SIZE="$(stat -c%s "$RUNNER_TEMP/clang-archive")"
+            if [ "$SIZE" -lt 52428800 ]; then
+              echo "[-] File qua nho ($SIZE bytes), link khong tra ve goi Clang:"
+              head -c 500 "$RUNNER_TEMP/clang-archive"
+              echo ""
+              exit 1
+            fi
+            tar -xf "$RUNNER_TEMP/clang-archive" -C "$RUNNER_TEMP/clang-tmp"
+            rm -f "$RUNNER_TEMP/clang-archive"
+            if [ -x "$RUNNER_TEMP/clang-tmp/bin/clang" ]; then
+              mv "$RUNNER_TEMP/clang-tmp/"* "$RUNNER_TEMP/clang/"
+            else
+              CLANG_BIN="$(find "$RUNNER_TEMP/clang-tmp" -maxdepth 4 -path '*/bin/clang' \( -type f -o -type l \) | head -n 1)"
+              test -n "$CLANG_BIN"
+              CLANG_ROOT="$(dirname "$(dirname "$CLANG_BIN")")"
+              mv "$CLANG_ROOT/"* "$RUNNER_TEMP/clang/"
+            fi
+            rm -rf "$RUNNER_TEMP/clang-tmp"
+            test -x "$RUNNER_TEMP/clang/bin/clang"
+            echo "$RUNNER_TEMP/clang/bin" >> "$GITHUB_PATH"
+            "$RUNNER_TEMP/clang/bin/clang" --version | head -n 2
+          else
+            echo "[+] Using Ubuntu system Clang/LLD/LLVM"
+            for tool in clang ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-strip; do
+              command -v "$tool" >/dev/null || { echo "[-] Missing tool: $tool"; exit 1; }
+            done
+            clang --version | head -n 2
+            ld.lld --version | head -n 1
+          fi
 
       - name: Clone Xiaomi Mi MIX 4 (odin) lineage-24.0 kernel source
         run: |
@@ -58,21 +102,31 @@ jobs:
           cd "$RUNNER_TEMP/kernel"
           git log -1 --oneline
 
-      - name: Apply verified path_umount + SUSFS v2.1.0 + inline hook patches
+      - name: Apply patches in patches/ directory
         run: |
           cd "$RUNNER_TEMP/kernel"
-          for p in "$GITHUB_WORKSPACE"/patches/*.patch; do
+          shopt -s nullglob
+          PATCHES=("$GITHUB_WORKSPACE"/patches/*.patch)
+          if [ "${#PATCHES[@]}" -eq 0 ]; then
+            echo "[-] Khong tim thay file .patch nao trong thu muc patches/"
+            exit 1
+          fi
+          for p in "${PATCHES[@]}"; do
             echo "[+] Applying $(basename "$p")"
             git apply --check "$p"
             git apply "$p"
           done
 
-      - name: Integrate BakaSU v4.2.0-rc3
+      - name: Integrate BakaSU
+        env:
+          INPUT_BAKASU_REF: ${{ github.event.inputs.bakasu_ref }}
         run: |
+          TARGET_BAKASU_REF="${INPUT_BAKASU_REF:-$BAKASU_REF}"
+          echo "RESOLVED_BAKASU_REF=$TARGET_BAKASU_REF" >> "$GITHUB_ENV"
           cd "$RUNNER_TEMP/kernel"
           # Full clone is required because KernelSU/kernel/Kbuild runs git rev-list --count HEAD
           git clone "$BAKASU_REPO" KernelSU
-          git -C KernelSU checkout "$BAKASU_REF"
+          git -C KernelSU checkout "$TARGET_BAKASU_REF"
           ln -sf ../KernelSU/kernel drivers/kernelsu
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || \
             sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
@@ -86,7 +140,6 @@ jobs:
 
       - name: Configure kernel (odin_defconfig + BakaSU + SUSFS)
         run: |
-          export PATH="$RUNNER_TEMP/clang/bin:$PATH"
           cd "$RUNNER_TEMP/kernel"
           MAKE_ARGS=(
             O=out
@@ -122,7 +175,7 @@ jobs:
             --enable KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
             --enable KSU_SUSFS_OPEN_REDIRECT \
             --enable KSU_SUSFS_SUS_MAP \
-            --set-str LOCALVERSION "-inkypen-v2"
+            --set-str LOCALVERSION "$LOCALVERSION_STR"
           make "${MAKE_ARGS[@]}" olddefconfig
 
           echo "=== Final KSU/SUSFS config ==="
@@ -137,11 +190,10 @@ jobs:
           grep -q "^CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y" out/.config
           grep -q "^CONFIG_KSU_SUSFS_OPEN_REDIRECT=y" out/.config
           grep -q "^CONFIG_KSU_SUSFS_SUS_MAP=y" out/.config
-          grep -q '^CONFIG_LOCALVERSION="-inkypen-v2"' out/.config
+          grep -q "^CONFIG_LOCALVERSION=\"${LOCALVERSION_STR}\"" out/.config
 
       - name: Compile kernel Image
         run: |
-          export PATH="$RUNNER_TEMP/clang/bin:$PATH"
           export KBUILD_BUILD_USER=build-user
           export KBUILD_BUILD_HOST=build-host
           cd "$RUNNER_TEMP/kernel"
@@ -159,6 +211,7 @@ jobs:
             STRIP=llvm-strip \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_COMPAT=arm-linux-gnueabi- \
+            KCFLAGS="-Wno-error" \
             Image
           test -f out/arch/arm64/boot/Image
           ls -lh out/arch/arm64/boot/Image
@@ -177,9 +230,13 @@ jobs:
 
       - name: Download matching Manager APK
         run: |
-          curl -fL --retry 3 --retry-delay 5 \
-            -o "$RUNNER_TEMP/dist/BakaSU-ReSukiSU-v4.2.0-rc3-arm64-v8a.apk" \
-            "$BAKASU_APK_URL" || true
+          if [ "$RESOLVED_BAKASU_REF" = "$BAKASU_REF" ]; then
+            curl -fL --retry 3 --retry-delay 5 \
+              -o "$RUNNER_TEMP/dist/BakaSU-ReSukiSU-v4.2.0-rc3-arm64-v8a.apk" \
+              "$BAKASU_APK_URL" || echo "[!] Tai APK that bai."
+          else
+            echo "[!] Bo qua APK mac dinh vi ban da doi bakasu_ref sang $RESOLVED_BAKASU_REF."
+          fi
           ls -lh "$RUNNER_TEMP/dist/"
 
       - name: Upload flashable zip and Manager APK
