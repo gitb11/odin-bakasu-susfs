@@ -122,16 +122,43 @@ jobs:
           INPUT_BAKASU_REF: ${{ github.event.inputs.bakasu_ref }}
         run: |
           TARGET_BAKASU_REF="${INPUT_BAKASU_REF:-$BAKASU_REF}"
-          echo "RESOLVED_BAKASU_REF=$TARGET_BAKASU_REF" >> "$GITHUB_ENV"
           cd "$RUNNER_TEMP/kernel"
+          CUR_SUSFS="$(grep -roE 'SUSFS_VERSION[[:space:]]+"[^"]+"' include/linux/susfs*.h fs/susfs.c 2>/dev/null | head -n 1 || true)"
+          echo "[+] Current patched SUSFS: ${CUR_SUSFS:-unknown}"
+
           # Full clone is required because KernelSU/kernel/Kbuild runs git rev-list --count HEAD
           git clone "$BAKASU_REPO" KernelSU
-          git -C KernelSU checkout "$TARGET_BAKASU_REF"
+          git -C KernelSU fetch --all --tags --force --prune
+
+          RESOLVED_REF=""
+          if git -C KernelSU rev-parse --verify --quiet "refs/tags/${TARGET_BAKASU_REF}^{commit}" >/dev/null; then
+            RESOLVED_REF="refs/tags/${TARGET_BAKASU_REF}"
+          elif git -C KernelSU rev-parse --verify --quiet "refs/tags/${TARGET_BAKASU_REF#v}^{commit}" >/dev/null; then
+            RESOLVED_REF="refs/tags/${TARGET_BAKASU_REF#v}"
+          elif git -C KernelSU rev-parse --verify --quiet "origin/${TARGET_BAKASU_REF}^{commit}" >/dev/null; then
+            RESOLVED_REF="origin/${TARGET_BAKASU_REF}"
+          elif git -C KernelSU rev-parse --verify --quiet "${TARGET_BAKASU_REF}^{commit}" >/dev/null; then
+            RESOLVED_REF="${TARGET_BAKASU_REF}"
+          else
+            echo "[!] Ref '$TARGET_BAKASU_REF' khong ton tai. 15 tag gan nhat trong repo:"
+            git -C KernelSU tag -l | sort -V | tail -n 15
+            RESOLVED_REF="$(git -C KernelSU tag -l | grep -E '^v?[0-9]+\.[0-9]+' | sort -V | tail -n 1 || true)"
+            [ -z "$RESOLVED_REF" ] && RESOLVED_REF="HEAD"
+            echo "[!] Tu dong chuyen sang: $RESOLVED_REF"
+          fi
+
+          git -C KernelSU checkout --detach "$RESOLVED_REF"
+          CLEAN_REF="${RESOLVED_REF#refs/tags/}"
+          CLEAN_REF="${CLEAN_REF#origin/}"
+          echo "RESOLVED_BAKASU_REF=$CLEAN_REF" >> "$GITHUB_ENV"
+          echo "[+] Checked out BakaSU at: $CLEAN_REF ($(git -C KernelSU rev-parse --short HEAD))"
+
           ln -sf ../KernelSU/kernel drivers/kernelsu
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || \
             sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
           grep -q 'kernelsu/' drivers/Makefile || \
             printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+
 
       - name: Verify hooks before compiling
         run: |
@@ -229,13 +256,30 @@ jobs:
           ls -lh "$RUNNER_TEMP/dist/$OUT_ZIP_NAME"
 
       - name: Download matching Manager APK
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
+          OK=0
           if [ "$RESOLVED_BAKASU_REF" = "$BAKASU_REF" ]; then
-            curl -fL --retry 3 --retry-delay 5 \
-              -o "$RUNNER_TEMP/dist/BakaSU-ReSukiSU-v4.2.0-rc3-arm64-v8a.apk" \
-              "$BAKASU_APK_URL" || echo "[!] Tai APK that bai."
-          else
-            echo "[!] Bo qua APK mac dinh vi ban da doi bakasu_ref sang $RESOLVED_BAKASU_REF."
+            if curl -fL --retry 3 --retry-delay 5 \
+              -o "$RUNNER_TEMP/dist/BakaSU-ReSukiSU-${RESOLVED_BAKASU_REF}-arm64-v8a.apk" \
+              "$BAKASU_APK_URL"; then
+              OK=1
+            fi
+          fi
+          if [ "$OK" -eq 0 ]; then
+            HDRS=(-H "Accept: application/vnd.github+json")
+            [ -n "$GITHUB_TOKEN" ] && HDRS+=(-H "Authorization: Bearer $GITHUB_TOKEN")
+            APK_URL="$(curl -fsSL "${HDRS[@]}" \
+              "https://api.github.com/repos/Baka-SU/BakaSU/releases/tags/${RESOLVED_BAKASU_REF}" \
+              | python3 -c 'import sys,json; d=json.load(sys.stdin); a=[x["browser_download_url"] for x in d.get("assets",[]) if x.get("name","").endswith(".apk")]; arm=[u for u in a if "arm64" in u.lower()]; print(arm[0] if arm else (a[0] if a else ""))' 2>/dev/null || true)"
+            if [ -n "$APK_URL" ]; then
+              curl -fL --retry 3 --retry-delay 5 \
+                -o "$RUNNER_TEMP/dist/BakaSU-Manager-${RESOLVED_BAKASU_REF}.apk" \
+                "$APK_URL" || echo "[!] Tai APK tu release $RESOLVED_BAKASU_REF that bai."
+            else
+              echo "[!] Release $RESOLVED_BAKASU_REF khong co asset APK (hoac dung HEAD)."
+            fi
           fi
           ls -lh "$RUNNER_TEMP/dist/"
 
