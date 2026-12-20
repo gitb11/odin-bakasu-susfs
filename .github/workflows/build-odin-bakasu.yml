@@ -329,6 +329,46 @@ jobs:
                       print(f"  - {h}: {status}")
           PY
 
+      - name: Patch SUSFS compat macros in sucompat.h
+        run: |
+          cd "$RUNNER_TEMP/kernel"
+          python3 - << 'PY'
+          import pathlib
+
+          susfs_def = pathlib.Path("include/linux/susfs_def.h")
+          sucompat_h = pathlib.Path("drivers/kernelsu/feature/sucompat.h")
+
+          if not (susfs_def.exists() and sucompat_h.exists()):
+              print("[-] Khong tim thay susfs_def.h hoac sucompat.h")
+              raise SystemExit(0)
+
+          def_txt = susfs_def.read_text(encoding="utf-8", errors="replace")
+          h_txt = sucompat_h.read_text(encoding="utf-8", errors="replace")
+
+          changed = False
+          if "susfs_is_current_proc_no_su" not in def_txt and "susfs_is_current_proc_umounted" in def_txt:
+              if "susfs_is_current_proc_no_su" in h_txt:
+                  h_txt = h_txt.replace("susfs_is_current_proc_no_su", "susfs_is_current_proc_umounted")
+                  changed = True
+              if "susfs_set_current_proc_no_su" in h_txt:
+                  h_txt = h_txt.replace("susfs_set_current_proc_no_su", "susfs_set_current_proc_umounted")
+                  changed = True
+
+              # Neu susfs_def.h khong co setter tuong ung thi them stub inline an toan trong sucompat.h
+              if "susfs_set_current_proc_umounted" not in def_txt and "susfs_set_current_proc_umounted(" not in h_txt:
+                  stub = "\nstatic inline void susfs_set_current_proc_umounted(void) {}\n"
+                  h_txt = h_txt + stub
+                  changed = True
+                  print("[+] Added fallback stub for susfs_set_current_proc_umounted in sucompat.h")
+
+          if changed:
+              sucompat_h.write_text(h_txt, encoding="utf-8")
+              print("[+] Patched sucompat.h successfully.")
+          else:
+              print("[+] sucompat.h da khop, khong can sua.")
+          PY
+
+
       - name: Verify hooks before compiling
         run: |
           chmod +x "$GITHUB_WORKSPACE/scripts/verify_hooks.sh"
