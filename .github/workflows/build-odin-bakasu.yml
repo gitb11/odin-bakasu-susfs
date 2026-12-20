@@ -158,7 +158,21 @@ jobs:
             sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
           grep -q 'kernelsu/' drivers/Makefile || \
             printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
-
+          
+      - name: Check missing ksu_handle_vfs_fstat hook early
+        run: |
+          cd "$RUNNER_TEMP/kernel"
+          echo "=== inline_hook_check.mk ==="
+          cat KernelSU/kernel/tools/inline_hook_check.mk
+          echo "=== Definition / usage in KernelSU ==="
+          grep -rn "ksu_handle_vfs_fstat" KernelSU/kernel/ || true
+          echo "=== vfs_fstat / newfstat in fs/stat.c ==="
+          grep -rn -C 6 -E 'vfs_fstat|newfstat' fs/stat.c || true
+          echo "=== Search existing ksu_handle_vfs_fstat in kernel ==="
+          grep -rn "ksu_handle_vfs_fstat" fs/ include/ || {
+            echo "[-] Thieu ksu_handle_vfs_fstat hook - dung som de khoi mat 13 phut compile!"
+            exit 1
+          }
 
       - name: Verify hooks before compiling
         run: |
