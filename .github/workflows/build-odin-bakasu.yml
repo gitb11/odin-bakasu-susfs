@@ -157,22 +157,134 @@ jobs:
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || \
             sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
           grep -q 'kernelsu/' drivers/Makefile || \
-            printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
-          
-      - name: Check missing ksu_handle_vfs_fstat hook early
-        run: |
+            printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/     
+
+
+       - name: Auto-patch missing ksu_handle_vfs_fstat hook
+         run: |
           cd "$RUNNER_TEMP/kernel"
-          echo "=== inline_hook_check.mk ==="
-          cat KernelSU/kernel/tools/inline_hook_check.mk
-          echo "=== Definition / usage in KernelSU ==="
-          grep -rn "ksu_handle_vfs_fstat" KernelSU/kernel/ || true
-          echo "=== vfs_fstat / newfstat in fs/stat.c ==="
-          grep -rn -C 6 -E 'vfs_fstat|newfstat' fs/stat.c || true
-          echo "=== Search existing ksu_handle_vfs_fstat in kernel ==="
-          grep -rn "ksu_handle_vfs_fstat" fs/ include/ || {
-            echo "[-] Thieu ksu_handle_vfs_fstat hook - dung som de khoi mat 13 phut compile!"
-            exit 1
-          }
+          python3 - << 'PY'
+          import pathlib, re, sys
+
+          root = pathlib.Path(".")
+          ksu_dir = root / "KernelSU" / "kernel"
+          stat_path = root / "fs" / "stat.c"
+
+          print("=== inline_hook_check.mk ===")
+          mk = ksu_dir / "tools" / "inline_hook_check.mk"
+          if mk.exists():
+              print(mk.read_text(encoding="utf-8", errors="replace"))
+          else:
+              print("(khong tim thay inline_hook_check.mk)")
+
+          print("=== Occurrences of ksu_handle_vfs_fstat in KernelSU/kernel ===")
+          pat_def = re.compile(
+              r'^[ \t]*(?:(?:noinline|notrace|__used)\s+)*'
+              r'(?!static\b)((?:void|int|long|bool|unsigned\s+int)\s*\*?)\s*'
+              r'\bksu_handle_vfs_fstat\s*\(([^;{}]*)\)\s*\{',
+              re.M,
+          )
+          found_defs = []
+          for p in sorted(ksu_dir.rglob("*.[ch]")):
+              txt = p.read_text(encoding="utf-8", errors="replace")
+              for i, line in enumerate(txt.splitlines(), 1):
+                  if "ksu_handle_vfs_fstat" in line:
+                      print(f"{p}:{i}: {line}")
+              if p.suffix == ".c":
+                  for m in pat_def.finditer(txt):
+                      ret = " ".join(m.group(1).split())
+                      params = " ".join(m.group(2).split())
+                      found_defs.append((str(p), ret, params))
+
+          if not found_defs:
+              print("[-] Khong tim thay dinh nghia ham ksu_handle_vfs_fstat trong KernelSU/kernel/*.c")
+              sys.exit(1)
+
+          def_file, ret, params = found_defs[0]
+          print(f"[+] Detected definition in {def_file}: {ret} ksu_handle_vfs_fstat({params})")
+
+          stat_txt = stat_path.read_text(encoding="utf-8", errors="replace")
+          if "ksu_handle_vfs_fstat" in stat_txt:
+              print("[+] fs/stat.c da co ksu_handle_vfs_fstat, bo qua chen.")
+              sys.exit(0)
+
+          args = [a.strip() for a in params.split(",") if a.strip()]
+          if len(args) != 2:
+              print(f"[-] So tham so chua ho tro tu dong ({len(args)}): {params}")
+              sys.exit(1)
+
+          a0, a1 = args
+          if re.search(r'\bunsigned\s+int\b', a0):
+              fd_decl = "unsigned int ksu_fd = (unsigned int)fd;"
+          elif re.search(r'\bint\b', a0):
+              fd_decl = "int ksu_fd = (int)fd;"
+          else:
+              print(f"[-] Tham so 1 chua ho tro tu dong: {a0}")
+              sys.exit(1)
+
+          call_a0 = "&ksu_fd" if a0.count("*") == 1 else ("ksu_fd" if a0.count("*") == 0 else None)
+          if call_a0 is None:
+              print(f"[-] Con tro tham so 1 chua ho tro: {a0}")
+              sys.exit(1)
+
+          if re.search(r'\bloff_t\b', a1) and a1.count("*") == 1:
+              call_a1 = "&stat.size"
+          elif re.search(r'\bstruct\s+kstat\b', a1) and a1.count("*") == 1:
+              call_a1 = "&stat"
+          else:
+              print(f"[-] Tham so 2 chua ho tro tu dong: {a1}")
+              sys.exit(1)
+
+          extern_line = f"extern {ret} ksu_handle_vfs_fstat({params});"
+
+          m_ext = re.search(r'^[ \t]*extern\b[^\n;]*\bksu_handle_stat\b[^\n;]*;', stat_txt, re.M)
+          if m_ext:
+              pos = m_ext.end()
+              stat_txt = stat_txt[:pos] + f"\n#ifdef CONFIG_KSU\n{extern_line}\n#endif" + stat_txt[pos:]
+              print("[+] Inserted extern right after ksu_handle_stat extern.")
+          else:
+              lines = stat_txt.splitlines(keepends=True)
+              depth = 0
+              last_inc = -1
+              for idx, ln in enumerate(lines[:100]):
+                  s = ln.lstrip()
+                  if s.startswith("#if"):
+                      depth += 1
+                  elif s.startswith("#endif"):
+                      depth = max(0, depth - 1)
+                  elif depth == 0 and s.startswith("#include "):
+                      last_inc = idx
+                  elif depth == 0 and re.match(r'^(static\b|int\b|void\b|SYSCALL_|COMPAT_SYSCALL_|EXPORT_SYMBOL)', s):
+                      break
+              if last_inc == -1:
+                  print("[-] Khong tim thay vi tri #include de chen extern trong fs/stat.c")
+                  sys.exit(1)
+              lines.insert(last_inc + 1, f"\n#ifdef CONFIG_KSU\n{extern_line}\n#endif\n")
+              stat_txt = "".join(lines)
+              print(f"[+] Inserted extern after line {last_inc + 1} (#include block).")
+
+          call_pat = re.compile(r'^([ \t]+)int error = vfs_fstat\(fd, &stat\);[ \t]*$', re.M)
+          def repl(m):
+              ind = m.group(1)
+              return (
+                  f"{ind}int error = vfs_fstat(fd, &stat);\n"
+                  f"#ifdef CONFIG_KSU\n"
+                  f"{ind}if (!error) {{\n"
+                  f"{ind}\t{fd_decl}\n"
+                  f"{ind}\tksu_handle_vfs_fstat({call_a0}, {call_a1});\n"
+                  f"{ind}}}\n"
+                  f"#endif"
+              )
+
+          stat_txt, n = call_pat.subn(repl, stat_txt)
+          if n == 0:
+              print("[-] Khong tim thay dong 'int error = vfs_fstat(fd, &stat);' trong fs/stat.c")
+              sys.exit(1)
+
+          stat_path.write_text(stat_txt, encoding="utf-8")
+          print(f"[+] Patched {n} vfs_fstat call site(s) in fs/stat.c with: ksu_handle_vfs_fstat({call_a0}, {call_a1});")
+          print(f"[+] Extern declared: {extern_line}")
+          PY
 
       - name: Verify hooks before compiling
         run: |
