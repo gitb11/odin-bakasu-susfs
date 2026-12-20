@@ -1,0 +1,105 @@
+name: Audit & Extract SUSFS 2.4.0 (kernel 5.4) for Odin
+
+on:
+  workflow_dispatch:
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout builder repo
+        uses: actions/checkout@v4
+
+      - name: Prepare audit workspace
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android || true
+          mkdir -p "$RUNNER_TEMP/susfs-audit/venus-susfs-files"
+          : > "$RUNNER_TEMP/susfs-audit/report.txt"
+
+      - name: Check current patches, verify_hooks.sh and BakaSU tags
+        run: |
+          OUT="$RUNNER_TEMP/susfs-audit"
+          {
+            echo "=== 1. CURRENT REPO patches/ ==="
+            ls -la "$GITHUB_WORKSPACE/patches" 2>&1 || true
+            grep -rnE 'SUSFS_VERSION' "$GITHUB_WORKSPACE/patches" 2>/dev/null || echo "(no SUSFS_VERSION found)"
+            echo ""
+            echo "=== 2. CURRENT scripts/verify_hooks.sh ==="
+            cat "$GITHUB_WORKSPACE/scripts/verify_hooks.sh" 2>&1 || true
+            echo ""
+            echo "=== 3. Baka-SU/BakaSU remote tags (last 20) ==="
+            git ls-remote --tags --refs https://github.com/Baka-SU/BakaSU.git 2>&1 | sort -V | tail -n 20 || true
+            echo ""
+          } >> "$OUT/report.txt"
+
+      - name: Clone Odin 5.4.302 + test JackA1ltman 5.4 patch
+        run: |
+          OUT="$RUNNER_TEMP/susfs-audit"
+          git clone --depth=1 --branch lineage-24.0 \
+            https://github.com/Inkypen79/kernel_xiaomi_odin.git "$RUNNER_TEMP/odin"
+
+          {
+            echo "=== 4. JackA1ltman/NonGKI_Kernel_Build_2nd ==="
+          } >> "$OUT/report.txt"
+
+          if git clone --depth=1 https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd.git "$RUNNER_TEMP/jack"; then
+            PATCHES="$(find "$RUNNER_TEMP/jack" -maxdepth 4 -type f -name '*5.4*.patch' -o -name '*susfs*5.4*' | sort)"
+            {
+              echo "Found 5.4 files:"
+              echo "${PATCHES:-none}"
+              echo ""
+            } >> "$OUT/report.txt"
+            for p in $PATCHES; do
+              BASE="$(basename "$p")"
+              cp "$p" "$OUT/jack-$BASE"
+              {
+                echo "--- Testing $BASE ---"
+                grep -nE 'SUSFS_VERSION' "$p" | head -n 5 || true
+                set +e
+                git -C "$RUNNER_TEMP/odin" apply --check "$p" 2>&1
+                echo "git apply --check exit: $?"
+                set -e
+                echo ""
+              } >> "$OUT/report.txt"
+            done
+          else
+            echo "Clone JackA1ltman failed" >> "$OUT/report.txt"
+          fi
+
+      - name: Extract SUSFS 2.4.0 reference from C-L-Org/venus-kernel-finaisu (SM8350 5.4)
+        run: |
+          OUT="$RUNNER_TEMP/susfs-audit"
+          {
+            echo "=== 5. C-L-Org/venus-kernel-finaisu (SM8350 5.4 non-GKI) ==="
+          } >> "$OUT/report.txt"
+
+          if git clone --depth=1 https://github.com/C-L-Org/venus-kernel-finaisu.git "$RUNNER_TEMP/venus"; then
+            shopt -s nullglob
+            {
+              grep -rnE 'SUSFS_VERSION' "$RUNNER_TEMP/venus/include/linux"/susfs*.h "$RUNNER_TEMP/venus/fs"/susfs*.c 2>/dev/null || echo "(no SUSFS_VERSION)"
+              echo "Files referencing CONFIG_KSU_SUSFS or susfs_ (fs/include/kernel/security):"
+              grep -rlE 'CONFIG_KSU_SUSFS|susfs_' \
+                "$RUNNER_TEMP/venus/fs" \
+                "$RUNNER_TEMP/venus/include" \
+                "$RUNNER_TEMP/venus/kernel" \
+                "$RUNNER_TEMP/venus/security" 2>/dev/null | sed "s|$RUNNER_TEMP/venus/||" | sort || true
+              echo ""
+            } >> "$OUT/report.txt"
+
+            for f in "$RUNNER_TEMP/venus/fs"/susfs*.c "$RUNNER_TEMP/venus/fs"/sus_su.c "$RUNNER_TEMP/venus/include/linux"/susfs*.h; do
+              [ -f "$f" ] && cp "$f" "$OUT/venus-susfs-files/"
+            done
+          else
+            echo "Clone venus-kernel-finaisu failed" >> "$OUT/report.txt"
+          fi
+
+          cat "$OUT/report.txt"
+
+      - name: Upload SUSFS 2.4.0 audit bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: susfs-240-audit
+          path: ${{ runner.temp }}/susfs-audit/*
+          retention-days: 14
