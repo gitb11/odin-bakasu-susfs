@@ -1,4 +1,4 @@
-name: Build powerhint_tune_rs (ARM64 static)
+name: Build helium-optimizer (ARM64 static)
 
 on:
   push:
@@ -21,29 +21,29 @@ jobs:
         with:
           targets: aarch64-unknown-linux-musl
 
-      - name: Unzip powerhint_tune_rs_v0.1.zip
+      - name: Unzip helium-optimizer-v0.2.zip
         run: |
-          mkdir -p "$RUNNER_TEMP/ph_rs"
-          unzip -q ".github/workflows/powerhint_tune_rs_v0.1.zip" -d "$RUNNER_TEMP/ph_rs"
-          ls -la "$RUNNER_TEMP/ph_rs"
+          mkdir -p "$RUNNER_TEMP/helium"
+          unzip -q ".github/workflows/helium-optimizer-v0.2.zip" -d "$RUNNER_TEMP/helium"
+          ls -la "$RUNNER_TEMP/helium"
 
       - name: Build static ARM64 binary
-        working-directory: ${{ runner.temp }}/ph_rs
+        working-directory: ${{ runner.temp }}/helium
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
         run: |
           cargo build --release --target aarch64-unknown-linux-musl
-          ls -lh target/aarch64-unknown-linux-musl/release/powerhint_tuned
+          ls -lh target/aarch64-unknown-linux-musl/release/helium_tuned
 
       - name: Package KernelSU / ReSukiSU module zip
-        working-directory: ${{ runner.temp }}/ph_rs
+        working-directory: ${{ runner.temp }}/helium
         run: |
-          cp target/aarch64-unknown-linux-musl/release/powerhint_tuned module/powerhint_tuned
+          cp target/aarch64-unknown-linux-musl/release/helium_tuned module/helium_tuned
           cd module
-          zip -r9 ../powerhint_tune_rs_odin.zip .
+          zip -r9 ../helium_optimizer_odin.zip .
 
       - name: Upload flashable module artifact
         uses: actions/upload-artifact@v4
         with:
-          name: powerhint_tune_rs_odin
-          path: ${{ runner.temp }}/ph_rs/powerhint_tune_rs_odin.zip
+          name: helium_optimizer_odin
+          path: ${{ runner.temp }}/helium/helium_optimizer_odin.zip
