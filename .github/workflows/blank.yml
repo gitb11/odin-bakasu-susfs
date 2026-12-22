@@ -1,4 +1,4 @@
-name: Build helium-optimizer (ARM64 static)
+name: Build helium-optimizer v0.3-alpha (ARM64 static)
 
 on:
   push:
@@ -21,14 +21,13 @@ jobs:
         with:
           targets: aarch64-unknown-linux-musl
 
-      - name: Unzip helium-optimizer-v0.2.zip
+      - name: Unzip helium-optimizer-v0.3-alpha.zip
         run: |
-          mkdir -p "$RUNNER_TEMP/helium"
-          unzip -q ".github/workflows/helium-optimizer-v0.2.zip" -d "$RUNNER_TEMP/helium"
-          ls -la "$RUNNER_TEMP/helium"
+          mkdir -p "$RUNNER_TEMP/helium_v03"
+          unzip -q ".github/workflows/helium-optimizer-v0.3-alpha.zip" -d "$RUNNER_TEMP/helium_v03"
 
       - name: Build static ARM64 binary
-        working-directory: ${{ runner.temp }}/helium
+        working-directory: ${{ runner.temp }}/helium_v03
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
         run: |
@@ -36,14 +35,14 @@ jobs:
           ls -lh target/aarch64-unknown-linux-musl/release/helium_tuned
 
       - name: Package KernelSU / ReSukiSU module zip
-        working-directory: ${{ runner.temp }}/helium
+        working-directory: ${{ runner.temp }}/helium_v03
         run: |
           cp target/aarch64-unknown-linux-musl/release/helium_tuned module/helium_tuned
           cd module
-          zip -r9 ../helium_optimizer_odin.zip .
+          zip -r9 ../helium_optimizer_v0.3_odin.zip .
 
       - name: Upload flashable module artifact
         uses: actions/upload-artifact@v4
         with:
-          name: helium_optimizer_odin
-          path: ${{ runner.temp }}/helium/helium_optimizer_odin.zip
+          name: helium_optimizer_v0.3_odin
+          path: ${{ runner.temp }}/helium_v0.3_odin.zip
