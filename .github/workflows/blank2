@@ -1,0 +1,49 @@
+name: Build helium-optimizer (ARM64 static)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install aarch64 musl cross-compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu musl-tools zip unzip
+
+      - name: Setup Rust stable + musl target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+
+      - name: Unzip helium-optimizer-v0.2.zip
+        run: |
+          mkdir -p "$RUNNER_TEMP/helium"
+          unzip -q ".github/workflows/helium-optimizer-v0.2.zip" -d "$RUNNER_TEMP/helium"
+          ls -la "$RUNNER_TEMP/helium"
+
+      - name: Build static ARM64 binary
+        working-directory: ${{ runner.temp }}/helium
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          cargo build --release --target aarch64-unknown-linux-musl
+          ls -lh target/aarch64-unknown-linux-musl/release/helium_tuned
+
+      - name: Package KernelSU / ReSukiSU module zip
+        working-directory: ${{ runner.temp }}/helium
+        run: |
+          cp target/aarch64-unknown-linux-musl/release/helium_tuned module/helium_tuned
+          cd module
+          zip -r9 ../helium_optimizer_odin.zip .
+
+      - name: Upload flashable module artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: helium_optimizer_odin
+          path: ${{ runner.temp }}/helium/helium_optimizer_odin.zip
