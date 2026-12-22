@@ -1,0 +1,15 @@
+[package]
+name = "helium_tuned"
+version = "0.1.0"
+edition = "2021"
+description = "Tier 2 adaptive thermal + frame-aware daemon for Xiaomi Mi MIX 4 (odin / SM8350-AC)"
+
+# Zero external crates: builds fast with pure Rust std and minimal binary size.
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
