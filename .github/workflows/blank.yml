@@ -45,4 +45,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: helium_optimizer_v0.3_odin
-          path: ${{ runner.temp }}/helium_v0.3_odin.zip
+          path: ${{ runner.temp }}/helium_v03/helium_optimizer_v0.3_odin.zip
+
