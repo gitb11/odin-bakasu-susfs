@@ -14,14 +14,21 @@ jobs:
       - name: Install aarch64 musl cross-compiler
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu musl-tools zip
+          sudo apt-get install -y gcc-aarch64-linux-gnu musl-tools zip unzip
 
       - name: Setup Rust stable + musl target
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-musl
 
+      - name: Unzip powerhint_tune_rs_v0.1.zip
+        run: |
+          mkdir -p "$RUNNER_TEMP/ph_rs"
+          unzip -q ".github/workflows/powerhint_tune_rs_v0.1.zip" -d "$RUNNER_TEMP/ph_rs"
+          ls -la "$RUNNER_TEMP/ph_rs"
+
       - name: Build static ARM64 binary
+        working-directory: ${{ runner.temp }}/ph_rs
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
         run: |
@@ -29,6 +36,7 @@ jobs:
           ls -lh target/aarch64-unknown-linux-musl/release/powerhint_tuned
 
       - name: Package KernelSU / ReSukiSU module zip
+        working-directory: ${{ runner.temp }}/ph_rs
         run: |
           cp target/aarch64-unknown-linux-musl/release/powerhint_tuned module/powerhint_tuned
           cd module
@@ -38,4 +46,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: powerhint_tune_rs_odin
-          path: powerhint_tune_rs_odin.zip
+          path: ${{ runner.temp }}/ph_rs/powerhint_tune_rs_odin.zip
